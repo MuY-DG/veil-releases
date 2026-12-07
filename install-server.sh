@@ -385,10 +385,24 @@ render_caddyfile() {
 ${host} {
     encode gzip zstd
 
+    @veil_ws {
+        path ${ws_path}
+        header Connection *Upgrade*
+        header Upgrade websocket
+    }
+    handle @veil_ws {
+        reverse_proxy ${VEIL_LISTEN} {
+            flush_interval -1
+        }
+    }
+
     @veil path ${ws_path}
     handle @veil {
         reverse_proxy ${VEIL_LISTEN} {
-            header_up X-Forwarded-For {remote_host}
+            flush_interval -1
+            transport http {
+                versions h2c 1.1
+            }
         }
     }
 
@@ -404,10 +418,24 @@ ${host} {
     tls ${cert_file} ${key_file}
     encode gzip zstd
 
+    @veil_ws {
+        path ${ws_path}
+        header Connection *Upgrade*
+        header Upgrade websocket
+    }
+    handle @veil_ws {
+        reverse_proxy ${VEIL_LISTEN} {
+            flush_interval -1
+        }
+    }
+
     @veil path ${ws_path}
     handle @veil {
         reverse_proxy ${VEIL_LISTEN} {
-            header_up X-Forwarded-For {remote_host}
+            flush_interval -1
+            transport http {
+                versions h2c 1.1
+            }
         }
     }
 
@@ -423,10 +451,24 @@ EOF
     tls ${cert_file} ${key_file}
     encode gzip zstd
 
+    @veil_ws {
+        path ${ws_path}
+        header Connection *Upgrade*
+        header Upgrade websocket
+    }
+    handle @veil_ws {
+        reverse_proxy ${VEIL_LISTEN} {
+            flush_interval -1
+        }
+    }
+
     @veil path ${ws_path}
     handle @veil {
         reverse_proxy ${VEIL_LISTEN} {
-            header_up X-Forwarded-For {remote_host}
+            flush_interval -1
+            transport http {
+                versions h2c 1.1
+            }
         }
     }
 
@@ -460,6 +502,7 @@ Type=simple
 User=veil
 Group=veil
 ExecStart=${VEIL_BIN} serve -c ${VEIL_CFG}
+ExecReload=/bin/kill -HUP \$MAINPID
 Restart=always
 RestartSec=3
 LimitNOFILE=65535
@@ -531,19 +574,55 @@ case "${cmd}" in
     systemctl --no-pager status caddy.service || true
     ;;
   link)
-    echo "导入链接 (veil://):"
-    "${VEIL_BIN}" link -c "${VEIL_CFG}"
+    shift || true
+    echo "导入链接:"
+    "${VEIL_BIN}" link -c "${VEIL_CFG}" "$@"
     echo ""
     echo "手机扫码导入:"
-    "${VEIL_BIN}" qr -c "${VEIL_CFG}"
+    "${VEIL_BIN}" qr -c "${VEIL_CFG}" "$@"
     ;;
-  rotate)
-    echo "正在轮换 PSK 密钥..."
-    "${VEIL_BIN}" rotate-psk -c "${VEIL_CFG}"
+  add-device)
+    shift || true
+    if [[ $# -lt 1 ]]; then
+      echo "用法: veil-ctl add-device <设备名> [--max-sessions N] [--handshake-rate R] [--password 密码] [--ttl 15m] [--transport h2|wss|quic|reality]"
+      exit 1
+    fi
+    if [[ "${1}" == --* ]]; then
+      "${VEIL_BIN}" add-device -c "${VEIL_CFG}" "$@"
+    else
+      dev_name="$1"
+      shift
+      "${VEIL_BIN}" add-device -c "${VEIL_CFG}" --name "${dev_name}" "$@"
+    fi
     chown veil:veil "${VEIL_CFG}"
     chmod 0600 "${VEIL_CFG}"
-    systemctl restart veil-server.service
-    echo "已完成密钥轮换并重启 veil-server，请使用上方新链接/二维码更新客户端！"
+    systemctl reload veil-server.service 2>/dev/null || systemctl restart veil-server.service
+    echo "已热重载 veil-server，新设备凭证已立即生效（其他设备零中断）。"
+    ;;
+  list-devices)
+    shift || true
+    "${VEIL_BIN}" list-devices -c "${VEIL_CFG}" "$@"
+    ;;
+  revoke-device)
+    shift || true
+    if [[ $# -lt 1 ]]; then
+      echo "用法: veil-ctl revoke-device <设备ID或名称>"
+      exit 1
+    fi
+    "${VEIL_BIN}" revoke-device -c "${VEIL_CFG}" "$@"
+    chown veil:veil "${VEIL_CFG}"
+    chmod 0600 "${VEIL_CFG}"
+    systemctl reload veil-server.service 2>/dev/null || systemctl restart veil-server.service
+    echo "已热重载 veil-server，该设备的存量与新建会话已立即终止，其他设备不受影响。"
+    ;;
+  rotate)
+    shift || true
+    echo "正在轮换默认 PSK 密钥..."
+    "${VEIL_BIN}" rotate-psk -c "${VEIL_CFG}" "$@"
+    chown veil:veil "${VEIL_CFG}"
+    chmod 0600 "${VEIL_CFG}"
+    systemctl reload veil-server.service 2>/dev/null || systemctl restart veil-server.service
+    echo "已完成密钥轮换并热重载 veil-server，请使用上方新链接/二维码更新客户端！"
     ;;
   logs)
     journalctl -u veil-server.service -n 100 -f
@@ -576,12 +655,15 @@ case "${cmd}" in
 Veil 服务端运维工具 (veil-ctl)
 
 常用命令：
-  veil-ctl status                 查看 veil-server 与 Caddy 运行状态
-  veil-ctl link                   重新显示 veil:// 导入链接和二维码
-  veil-ctl rotate                 一键轮换 PSK 主密钥并重启服务
-  veil-ctl logs                   查看 veil-server 实时运行日志
-  veil-ctl upgrade <binary_path>  替换二进制并平滑重启
-  veil-ctl uninstall              一键卸载 Veil 服务端
+  veil-ctl status                         查看 veil-server 与 Caddy 运行状态
+  veil-ctl link [--device ..] [--password ..]  重新显示 veil:// / veil-enc:// 导入链接和二维码
+  veil-ctl add-device <设备名> [选项]     新增独立多设备凭证并热重载（不中断其他设备）
+  veil-ctl list-devices                   查看所有设备凭证状态与限流策略
+  veil-ctl revoke-device <ID或名称>       立即吊销单个设备并踢下线其存量会话
+  veil-ctl rotate                         一键轮换默认 PSK 主密钥并热重载服务
+  veil-ctl logs                           查看 veil-server 实时运行日志
+  veil-ctl upgrade <binary_path>          替换二进制并平滑重启
+  veil-ctl uninstall                      一键卸载 Veil 服务端
 USAGE
     ;;
 esac
@@ -605,11 +687,14 @@ print_summary() {
   "${VEIL_BIN}" qr -c "${VEIL_CFG}"
   echo ""
   echo -e "${BOLD}3. 常用运维命令：${NC}"
-  echo "   查看状态：   veil-ctl status"
-  echo "   重新看码：   veil-ctl link"
-  echo "   一键换密钥： veil-ctl rotate"
-  echo "   查看日志：   veil-ctl logs"
-  echo "   一键卸载：   veil-ctl uninstall"
+  echo "   查看状态：     veil-ctl status"
+  echo "   重新看码：     veil-ctl link"
+  echo "   新增设备凭证： veil-ctl add-device iPhone"
+  echo "   查看设备列表： veil-ctl list-devices"
+  echo "   吊销单个设备： veil-ctl revoke-device iPhone"
+  echo "   一键换密钥：   veil-ctl rotate"
+  echo "   查看日志：     veil-ctl logs"
+  echo "   一键卸载：     veil-ctl uninstall"
   echo ""
 }
 

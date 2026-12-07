@@ -13,21 +13,22 @@
 #                       -e VEIL_DOMAIN=your.domain.com ghcr.io/muy-dg/veil-server:latest
 #   2. 查看生成的隐藏 ws_path（例如 /ws/v1/xxxxxxxxxxxx）：
 #      grep ws_path /etc/veil/server.json
-#   3. 在 1Panel -> 网站 -> 对应 HTTPS 站点 -> 配置文件（server { listen 443 ssl; ... }）内
+#   3. 在 1Panel -> 网站 -> 对应 HTTPS 站点 -> 配置文件（server { listen 443 ssl http2; ... }）内
 #      加入下方 location 块并重载 OpenResty/Nginx 即可！
+#      （兼容 Veil Protocol v1/v2，同时支持 WebSocket 升级与 HTTP/2 双向流传输）
 
 location = /ws/v1/REPLACE_WITH_YOUR_WS_PATH {
     proxy_pass http://127.0.0.1:8443;
     proxy_http_version 1.1;
 
-    # 必须透传 WebSocket 升级头与私有鉴权头
+    # 透传 WebSocket 升级头、HTTP/2 流式请求体与私有鉴权 Cookie
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 
-    # 长连接隧道防超时与低延迟设置
+    # 长连接隧道防超时与零缓冲流式传输（H2 POST 双向流必需关闭缓冲）
     proxy_read_timeout 3600s;
     proxy_send_timeout 3600s;
     proxy_buffering off;
